@@ -187,39 +187,68 @@ When migrating local `Downloads` / `Desktop` to a cloud Second Brain (Google Dri
 
 ## Pillar 5: Android (Xiaomi / Redmi via ADB — No Root) & MCU Notes
 
-### Android (Redmi Note 13 / HyperOS / MIUI)
-Requires **USB Debugging** enabled on the phone + `adb` (`brew install android-platform-tools` on macOS, `winget install Google.PlatformTools` on Windows):
+### Android (Xiaomi / Redmi / HyperOS via ADB — No Root)
+Requires **USB Debugging** (and **USB Debugging (Security Settings)** on Xiaomi/HyperOS) enabled + `adb` (`brew install android-platform-tools` on macOS, `winget install Google.PlatformTools` on Windows):
 ```bash
-# 1. Verify connection & storage baseline
+# 1. Verify connection, storage, RAM/swap, Wi-Fi & Camera2 baseline
 adb devices
-adb shell df -h /data
-adb shell "du -h -d 2 /sdcard 2>/dev/null | sort -hr | head -n 25"
+adb shell "df -h /data; free -h"
+adb shell "du -sk /storage/emulated/0/* /storage/emulated/0/Android/media/* 2>/dev/null | sort -nr | head -n 20"
+adb shell "dumpsys wifi | grep -m1 'mWifiInfo SSID:'"
+adb shell "dumpsys connectivity | grep -E 'UsePrivateDns|PrivateDnsServerName|DnsAddresses' | head -n 10"
+adb shell "dumpsys media.camera | grep -A 2 'supportedHardwareLevel' | head -n 8"
 
-# 2. Trim all app caches safely (Android built-in)
+# 2. Layer 1: Trim app caches + clean old WhatsApp daily local DB copies (keep newest!)
 adb shell pm trim-caches 999999999999
+# Optional (confirm first): check /storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Databases
+# (often 8+ GB of old msgstore-YYYY-MM-DD.1.db.crypt14 copies) and duplicate -1.zip files in /Download
 
-# 3. Inspect heavy user & Xiaomi bloat packages (before removing anything)
-adb shell pm list packages | grep -iE "miui|xiaomi|facebook|tiktok|netflix|amazon|games|msa|analytics|daemon"
+# 3. Layer 1: Safe Xiaomi/HyperOS ad & telemetry debloat (100% reversible, user 0 only)
+# Proven safe targets on HyperOS/MIUI (confirm first; restore via: adb shell cmd package install-existing <pkg>):
+#   Ads/Telemetry: com.miui.msa.global, com.miui.analytics, com.miui.daemon, com.miui.bugreport,
+#                  com.miui.miservice, com.mi.globalminusscreen (App Vault), com.mi.appfinder,
+#                  com.miui.android.fashiongallery (Lockscreen ads)
+#   Bloat stores:  com.xiaomi.mipicks (GetApps), com.xiaomi.glgm (Game Center), com.mi.global.shop,
+#                  com.miui.yellowpage, com.mi.globalbrowser, com.miui.virtualsim,
+#                  com.android.providers.partnerbookmarks
+#   Meta stubs:    com.facebook.services, com.facebook.system, com.facebook.appmanager
+# NEVER remove: com.xiaomi.finddevice, com.miui.securitycenter, com.miui.home, com.xiaomi.account, com.xiaomi.xmsf
 
-# 4. Safe Xiaomi ad/telemetry debloat (reversible, user 0 only — confirm with user first!)
-# Common safe targets on Redmi/HyperOS:
-#   com.miui.msa.global        (System ads)
-#   com.miui.analytics         (Xiaomi telemetry)
-#   com.miui.daemon            (Background telemetry)
-#   com.facebook.services / com.facebook.system / com.facebook.appmanager (preinstalled FB stubs)
-# Uninstall for user 0:  adb shell pm uninstall -k --user 0 <pkg>
-# Restore if ever needed: adb shell cmd package install-existing <pkg>
-
-# 5. Network & UI snappiness
-# Enable Cloudflare Private DNS (DNS-over-TLS) system-wide:
+# 4. Layer 2: Network (Wi-Fi + Mobile LTE/5G), Display & GPU Fluency
+# Cloudflare Private DNS (DNS-over-TLS — accelerates BOTH Wi-Fi AND Mobile Data!)
 adb shell settings put global private_dns_mode hostname
 adb shell settings put global private_dns_specifier one.one.one.one
-# Snappier UI animations (0.5x):
+# Disable constant background Wi-Fi/BLE radio scans + enable scan throttling
+adb shell settings put global wifi_scan_always_enabled 0
+adb shell settings put global ble_scan_always_enabled 0
+adb shell settings put global wifi_scan_throttle_enabled 1
+# Unlock 120 Hz AMOLED + 0.5x animations
+adb shell settings put system user_refresh_rate 120
+adb shell settings put system peak_refresh_rate 120
 adb shell settings put global window_animation_scale 0.5
 adb shell settings put global transition_animation_scale 0.5
 adb shell settings put global animator_duration_scale 0.5
+# Manual phone taps required on HyperOS/Android 15:
+#   a) Turn OFF "Memory Extension" (Settings -> Additional settings -> Memory extension -> Off + reboot) — eliminates UFS flash swap thrashing (kswapd0) on Snapdragon 685/mid-range devices!
+#   b) Switch Wi-Fi from 2.4 GHz SSID to 5 GHz SSID and disable Auto-connect on 2.4 GHz.
+
+# 5. Layer 3: Deep Performance (App Freezer, GPU Blurs, Background Restrictions, ART AOT Compile)
+adb shell settings put global cached_apps_freezer enabled
+adb shell settings put global disable_window_blurs 1
+adb shell settings put global adaptive_battery_management_enabled 1
+adb shell settings put global app_standby_enabled 1
+# Restrict background activity on passive shopping/delivery/games/streaming apps (NEVER messaging/banks/auth/AI/wearables):
+#   adb shell "cmd appops set <pkg> RUN_ANY_IN_BACKGROUND ignore; cmd appops set <pkg> RUN_IN_BACKGROUND ignore; am force-stop <pkg>"
+# Pre-compile Launcher, SystemUI, Camera & heaviest daily apps to native ARM64:
+#   for p in com.miui.home com.android.systemui com.android.camera com.whatsapp com.instagram.android; do
+#     adb shell cmd package compile -m speed-profile "$p"
+#   done
+
+# 6. Camera Upgrade (Qualcomm Snapdragon with Camera2 LEVEL_3 / FULL)
+# If stock Xiaomi/MIUI camera is muddy or slow and Camera2 reports LEVEL_3 ([3]) or FULL ([1]):
+# Install matched GCam port (e.g. Shamim SGCam 8.5 V16 SNAPCAM for Snapdragon Redmi Note 13) via `adb install`
+# and push device-specific XML configs to `/storage/emulated/0/SGCAM/8.5.300/XML/` (double-tap beside shutter to load).
 ```
-*Note:* Never remove `com.xiaomi.finddevice`, `com.miui.securitycenter`, `com.miui.home`, or `com.xiaomi.account` (bootloop risk on HyperOS/MIUI).
 
 ### Embedded Hardware (e.g. Waveshare ESP32-S3)
 - Microcontrollers do **not** run a general OS (no caches, downloads, or daemons to clean).
